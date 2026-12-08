@@ -1,0 +1,21 @@
+{
+ "name": "수선집 통역",
+ "short_name": "통역",
+ "start_url": "./",
+ "display": "standalone",
+ "orientation": "any",
+ "background_color": "#151515",
+ "theme_color": "#151515",
+ "icons": [
+  {
+   "src": "icon.png",
+   "sizes": "180x180",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  }
+ ]
+}

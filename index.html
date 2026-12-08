@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#151515">
+<meta name="apple-mobile-web-app-title" content="통역">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<link rel="manifest" href="manifest.json">
+<title>수선집 통역</title>
+<style>
+/* 수선집 실시간 자막 통역 — Gemini Live Translate (한국어 ↔ 영어)
+   어머니가 하실 일: 홈 화면 '통역' 아이콘 → [통역 켜기]. 끌 때는 [끄기] 한 번.
+   켜져 있는 동안에는 말할 때만 번역 서버로 소리를 보낸다. */
+:root{--bg:#fff;--ink:#111;--soft:#6a6a6a;--bar:#151515;--go:#22b573;--warn:#e0a100;--bad:#d64541;--fs:44px}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;background:var(--bar);overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body{font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",system-ui,sans-serif;color:var(--ink);overflow:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* 무대: 마주보기(위=손님, 180° 회전 / 아래=어머니) 또는 나란히 */
+#stage{position:fixed;inset:0;display:grid;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#stage.face{grid-template-rows:minmax(0,1fr) auto minmax(0,1fr)}
+#stage.face #pCust{transform:rotate(180deg)}
+#stage.side{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+#stage.side #mid{grid-column:1/3;grid-row:1}
+#stage.side #pMom{grid-column:1;grid-row:2;border-right:3px solid var(--bar)}
+#stage.side #pCust{grid-column:2;grid-row:2}
+.panel{background:var(--bg);display:flex;flex-direction:column;overflow:hidden;position:relative}
+.phead{font-size:15px;font-weight:600;color:var(--soft);padding:10px 22px 0;letter-spacing:.02em}
+.feed{flex:1;overflow-y:auto;padding:6px 22px 18px;display:flex;flex-direction:column;gap:10px;scroll-behavior:smooth}
+.feed::before{content:"";flex:1}
+.msg{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.22;transition:opacity .6s}
+.msg.tr{font-size:var(--fs);font-weight:650;color:var(--ink)}
+.msg.own{font-size:calc(var(--fs)*.46);color:var(--soft);font-weight:500;align-self:flex-end;text-align:right;max-width:85%}
+.msg.own::before{content:attr(data-who);display:block;font-size:12px;opacity:.75;margin-bottom:2px}
+.msg.old{opacity:.5}
+.empty{color:#b3b3b3;font-size:calc(var(--fs)*.5);font-weight:500;text-align:center;margin:auto 0}
+.feed.has .empty{display:none}
+
+/* 가운데 상태 막대 */
+#mid{background:var(--bar);color:#eee;display:flex;align-items:center;gap:14px;padding:9px 18px;font-size:15px;min-height:46px}
+#dot{width:14px;height:14px;border-radius:50%;background:#555;flex:none;transition:background .2s}
+#dot.ready{background:#888}#dot.on{background:var(--go);box-shadow:0 0 0 5px rgba(34,181,115,.25)}
+#dot.wait{background:var(--warn)}#dot.err{background:var(--bad)}
+#meter{flex:1;height:6px;background:#2c2c2c;border-radius:3px;overflow:hidden;max-width:420px}
+#lvl{height:100%;width:0;background:#9a9a9a;transition:width .08s linear}
+#lvl.hot{background:var(--go)}
+#stTxt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#offBtn{margin-left:auto;font:inherit;font-size:21px;font-weight:800;background:var(--bad);color:#fff;border:0;border-radius:14px;padding:8px 26px;min-height:54px;flex:none;box-shadow:0 4px 0 #9c2f2b}
+#offBtn:active{transform:translateY(3px);box-shadow:0 1px 0 #9c2f2b}
+#gear{background:none;border:0;color:#666;font-size:22px;width:44px;height:44px;border-radius:50%;flex:none;touch-action:none}
+#gear.hold{color:var(--go);background:#262626}
+
+/* 경고 띠 (인터넷/키 문제) */
+#banner{position:fixed;left:0;right:0;bottom:0;background:var(--bad);color:#fff;font-size:24px;font-weight:700;text-align:center;padding:16px 20px calc(16px + env(safe-area-inset-bottom));display:none;z-index:5}
+#banner small{display:block;font-size:16px;font-weight:500;opacity:.9}
+#banner.show{display:block}
+
+/* 시작 화면 */
+#startOv{position:fixed;inset:0;background:rgba(17,17,17,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;z-index:8;color:#fff;text-align:center;padding:24px}
+#startOv.hide{display:none}
+#startBtn{font:inherit;font-size:46px;font-weight:800;background:var(--go);color:#062b18;border:0;border-radius:28px;padding:34px 78px;box-shadow:0 10px 0 #148a55}
+#startBtn:active{transform:translateY(6px);box-shadow:0 4px 0 #148a55}
+#startOv p{margin:0;font-size:22px;color:#cfcfcf;max-width:600px;line-height:1.5}
+#ovTitle{margin:0;font-size:34px;font-weight:800;color:#fff}
+#ovTitle.warn{color:#ffb4ae}
+
+/* 설정 (아드님용, 톱니바퀴 1.5초 길게 누르기) */
+#setup{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;z-index:9;align-items:center;justify-content:center;padding:16px}
+#setup.show{display:flex}
+.card{background:#fff;color:#111;border-radius:18px;width:min(640px,100%);max-height:92vh;overflow-y:auto;padding:22px 24px;-webkit-user-select:text;user-select:text}
+.card h2{margin:0 0 4px;font-size:24px}.card .sub{color:#666;margin:0 0 16px;font-size:14px}
+.row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:8px 14px;align-items:center;margin:10px 0}
+.row label{font-weight:600;font-size:15px}
+.row input[type=text],.row input[type=password],.row input[type=number],.row select{font:inherit;font-size:16px;padding:10px 12px;border:1px solid #ccc;border-radius:10px;width:100%}
+.row input[type=range]{width:100%}
+.hint{grid-column:2;font-size:13px;color:#777;margin-top:-4px}
+.chk{display:flex;gap:10px;align-items:center;font-size:16px;margin:8px 0}
+.chk input{width:22px;height:22px}
+.use{background:#f3f3f3;border-radius:12px;padding:12px 14px;font-size:15px;margin:14px 0;line-height:1.6}
+.use b{font-variant-numeric:tabular-nums}
+#lastErr{color:var(--bad);font-size:14px;margin:6px 0;white-space:pre-wrap}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.btns button{font:inherit;font-size:16px;padding:12px 18px;border-radius:12px;border:1px solid #bbb;background:#fff;min-height:44px}
+.btns button.pri{background:#111;color:#fff;border-color:#111}
+details{margin-top:10px}summary{cursor:pointer;font-weight:600;padding:6px 0}
+@media (max-width:600px){.row{grid-template-columns:1fr}.hint{grid-column:1}:root{--fs:32px}}
+</style>
+</head>
+<body>
+
+<main id="stage" class="face">
+  <section id="pCust" class="panel" aria-label="Customer side">
+    <div class="phead">English · for the customer</div>
+    <div class="feed" id="feedEN"><div class="empty">Please speak. Translation will appear here.</div></div>
+  </section>
+  <div id="mid">
+    <span id="dot"></span>
+    <span id="stTxt">준비 중</span>
+    <div id="meter"><div id="lvl"></div></div>
+    <button id="offBtn">끄기</button>
+    <button id="gear" aria-label="설정 (길게 누르기)">⚙︎</button>
+  </div>
+  <section id="pMom" class="panel" aria-label="어머니 쪽">
+    <div class="phead">한국어 · 손님 말 번역</div>
+    <div class="feed" id="feedKO"><div class="empty">손님이 말하면 여기에 한국어로 나옵니다</div></div>
+  </section>
+</main>
+
+<div id="banner" role="alert"></div>
+
+<div id="startOv">
+  <h1 id="ovTitle">통역 꺼짐</h1>
+  <button id="startBtn">통역 켜기</button>
+  <p id="startMsg">누르면 손님 말을 듣고 한국어로 보여 드립니다.<br>끌 때는 화면 가운데 빨간 [끄기]를 누르세요.</p>
+</div>
+
+<div id="setup" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+  <div class="card">
+    <h2 id="setupTitle">설정</h2>
+    <p class="sub">이 화면은 관리용입니다. 저장한 값은 이 아이패드에만 남습니다.</p>
+
+    <div class="row"><label for="fKey">Gemini API 키</label><input id="fKey" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…"></div>
+    <div class="hint">Google AI Studio에서 발급. 결제(유료 등급) 연결 필요.</div>
+
+    <div class="row"><label for="fLayout">화면 배치</label>
+      <select id="fLayout"><option value="auto">자동 (세로 = 마주보기, 가로 = 나란히)</option><option value="face">항상 마주보기 (카운터)</option><option value="side">항상 나란히 (피팅룸)</option></select></div>
+    <div class="hint">자동: 아이패드를 세로로 두면 카운터용 마주보기, 가로로 돌리면 피팅룸용 나란히 화면.</div>
+
+    <div class="row"><label for="fDay">하루 최대 금액($)</label><input id="fDay" type="number" min="0" step="0.5"></div>
+    <div class="hint">오늘 추정 사용액이 이 금액에 닿으면 통역을 자동으로 끕니다 (유튜브 소리 등으로 새는 돈 방지). 0 = 제한 없음.</div>
+
+    <div class="row"><label for="fFs">글자 크기</label><input id="fFs" type="range" min="26" max="84" step="2"></div>
+    <div class="hint" id="fFsV"></div>
+
+    <div class="row"><label for="fSens">소리 감도</label><input id="fSens" type="range" min="1" max="5" step="1"></div>
+    <div class="hint">높을수록 작은 목소리도 잡지만, 가게 소음에도 반응합니다. 기본 3.</div>
+
+    <label class="chk"><input id="fVoiceEN" type="checkbox"> 손님에게 영어 번역을 소리로도 들려주기</label>
+    <label class="chk"><input id="fVoiceKO" type="checkbox"> 어머니께 한국어 번역을 소리로도 들려주기</label>
+    <div class="hint" style="grid-column:auto">소리를 켜면 번역 음성이 나오는 동안에는 마이크를 잠시 멈춥니다 (되먹임 방지).</div>
+
+    <div class="use" id="useBox"></div>
+    <div id="lastErr"></div>
+
+    <details>
+      <summary>고급 설정</summary>
+      <div class="row"><label for="fModel">모델</label><input id="fModel" type="text" spellcheck="false"></div>
+      <div class="row"><label for="fFallback">대체 모델</label><input id="fFallback" type="text" spellcheck="false"></div>
+      <div class="hint">첫 모델 연결이 실패하면 자동으로 대체 모델로 바꿉니다.</div>
+      <div class="row"><label for="fIdle">연결 유지(초)</label><input id="fIdle" type="number" min="10" max="600"></div>
+      <div class="hint">말소리가 이 시간 동안 없으면 연결을 끊습니다. 다음 말소리에 다시 연결.</div>
+      <div class="row"><label for="fClear">화면 비우기(초)</label><input id="fClear" type="number" min="0" max="3600"></div>
+      <div class="hint">조용한 시간이 이만큼 지나면 다음 손님을 위해 자막을 지웁니다. 0 = 안 지움.</div>
+      <div class="row"><label for="fPrice">분당 단가($)</label><input id="fPrice" type="number" min="0" step="0.001"></div>
+      <div class="hint">비용 추정용. 실제 청구액은 Google 콘솔에서 확인.</div>
+      <div class="row"><label for="fEnd">엔드포인트</label><input id="fEnd" type="text" spellcheck="false"></div>
+    </details>
+
+    <div class="btns">
+      <button class="pri" id="bSave">저장하고 닫기</button>
+      <button id="bClear">자막 지우기</button>
+      <button id="bReset">모델 다시 시도</button>
+      <button id="bClose">닫기</button>
+    </div>
+  </div>
+</div>
+
+<script>
+{
+'use strict';
+const $ = id => document.getElementById(id);
+
+/* ---------- 설정 저장 ---------- */
+const DEF = {
+  key: '', model: 'gemini-4-live-translate', fallback: 'gemini-3.5-live-translate-preview',
+  endpoint: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+  layout: 'auto', fs: 44, sens: 3, voiceEN: false, voiceKO: false, idle: 45, clearAfter: 120, price: 0.037, dayLimit: 4
+};
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('sj_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('sj_' + k, JSON.stringify(v)); } catch (e) {} }
+};
+const S = Object.assign({}, DEF, store.get('cfg', {}));
+let activeModel = store.get('activeModel', '') || S.model;
+const DEMO = location.hash === '#demo';
+
+/* 화면 배치: 자동이면 세로=마주보기(카운터), 가로=나란히(피팅룸) */
+const landscapeMQ = matchMedia('(orientation: landscape)');
+function layoutFor(v) { return v === 'auto' ? (landscapeMQ.matches ? 'side' : 'face') : (v === 'side' ? 'side' : 'face'); }
+function applyLook() {
+  $('stage').className = layoutFor(S.layout);
+  document.documentElement.style.setProperty('--fs', S.fs + 'px');
+}
+applyLook();
+const onRotate = () => { if (!$('setup').classList.contains('show')) applyLook(); };
+if (landscapeMQ.addEventListener) landscapeMQ.addEventListener('change', onRotate); else landscapeMQ.addListener(onRotate);
+
+/* ---------- 사용량 (비용 추정) ---------- */
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+let use = store.get('use', { day: today(), daySec: 0, month: today().slice(0, 7), monthSec: 0 });
+function addUse(sec) {
+  const t = today();
+  if (use.day !== t) { use.day = t; use.daySec = 0; }
+  if (use.month !== t.slice(0, 7)) { use.month = t.slice(0, 7); use.monthSec = 0; }
+  use.daySec += sec; use.monthSec += sec;
+  if (S.dayLimit > 0 && use.daySec / 60 * S.price >= S.dayLimit && isOn) {
+    setOn(false, 'limit');
+  }
+}
+const overDayLimit = () => S.dayLimit > 0 && use.day === today() && use.daySec / 60 * S.price >= S.dayLimit;
+setInterval(() => store.set('use', use), 10000);
+function useText() {
+  const m = s => (s / 60).toFixed(1), c = s => (s / 60 * S.price).toFixed(2);
+  return '오늘 보낸 오디오: <b>' + m(use.daySec) + '분</b> · 약 <b>$' + c(use.daySec) + '</b><br>' +
+         '이번 달: <b>' + m(use.monthSec) + '분</b> · 약 <b>$' + c(use.monthSec) + '</b><br>' +
+         '<span style="color:#777">번역 방향 2개(한→영, 영→한)를 각각 세므로, 실제 말한 시간의 2배로 계산됩니다. 사용 중인 모델: ' + esc(activeModel) + '</span>';
+}
+const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+/* ---------- 상태 표시 ---------- */
+function status(cls, txt) { $('dot').className = cls; $('stTxt').textContent = txt; }
+function banner(ko, en) {
+  const b = $('banner');
+  if (!ko) { b.classList.remove('show'); return; }
+  b.innerHTML = esc(ko) + (en ? '<small>' + esc(en) + '</small>' : '');
+  b.classList.add('show');
+}
+let lastErr = '';
+function setErr(t) { lastErr = t; $('lastErr').textContent = t ? '최근 오류: ' + t : ''; }
+
+/* ---------- 자막 피드 ---------- */
+const GAP = 1800;            // 이 시간(ms) 동안 새 글자가 없으면 다음 줄로
+const MAX_ITEMS = 40;
+class Feed {
+  constructor(el) { this.el = el; this.node = { tr: null, own: null }; this.at = { tr: 0, own: 0 }; this.last = ''; }
+  add(kind, text, who) {
+    if (!text) return;
+    const now = Date.now();
+    let n = this.node[kind];
+    if (!n || now - this.at[kind] > GAP || this.last !== kind) {
+      // 같은 종류의 새 줄이 생길 때만 이전 줄을 흐리게 (가장 최근 번역은 항상 진하게 유지)
+      for (const m of this.el.querySelectorAll('.msg.' + kind + ':not(.old)')) m.classList.add('old');
+      n = document.createElement('div');
+      n.className = 'msg ' + kind;
+      if (who) n.dataset.who = who;
+      this.el.appendChild(n);
+      this.node[kind] = n;
+      text = text.replace(/^\s+/, '');
+      const all = this.el.querySelectorAll('.msg');
+      for (let i = 0; i < all.length - MAX_ITEMS; i++) all[i].remove();
+    }
+    n.textContent += text;
+    this.at[kind] = now; this.last = kind;
+    this.el.classList.add('has');
+    this.el.scrollTop = this.el.scrollHeight;
+  }
+  clear() { for (const m of this.el.querySelectorAll('.msg')) m.remove(); this.node = { tr: null, own: null }; this.el.classList.remove('has'); }
+}
+const feedKO = new Feed($('feedKO'));   // 어머니 쪽 (한국어)
+const feedEN = new Feed($('feedEN'));   // 손님 쪽 (영어)
+let lastCaption = Date.now();
+function caption(feed, kind, text, who) { feed.add(kind, text, who); lastCaption = Date.now(); }
+
+const HANGUL = /[ᄀ-ᇿ㄰-㆏가-힣]/;
+const LATIN = /[A-Za-z]/;
+let ownLast = { feed: null, at: 0 };
+/* 원문 자막은 한 세션(→영어)의 입력 전사만 사용하고, 언어로 화자를 나눈다 */
+function routeOriginal(text, lc) {
+  let isKo = null;
+  if (lc) isKo = /^ko/i.test(lc);
+  else if (HANGUL.test(text)) isKo = true;
+  else if (LATIN.test(text)) isKo = false;
+  if (isKo === null) { if (ownLast.feed && Date.now() - ownLast.at < GAP) isKo = ownLast.feed === feedKO; else return; }
+  const f = isKo ? feedKO : feedEN;
+  caption(f, 'own', text, isKo ? '어머니 말씀' : 'You said');
+  ownLast = { feed: f, at: Date.now() };
+}
+
+/* ---------- 번역 음성 재생 (24kHz PCM) ---------- */
+let actx = null;
+let muteUntil = 0;           // 재생 중에는 마이크 입력을 보내지 않음 (되먹임 방지)
+const playEnd = { ko: 0, en: 0 };
+function playPCM(b64, lang) {
+  if (!actx) return;
+  const bin = atob(b64), n = bin.length >> 1;
+  if (!n) return;
+  const buf = actx.createBuffer(1, n, 24000), ch = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) { let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8); if (v & 0x8000) v -= 0x10000; ch[i] = v / 32768; }
+  const src = actx.createBufferSource(); src.buffer = buf; src.connect(actx.destination);
+  const st = Math.max(actx.currentTime + 0.05, playEnd[lang]);
+  src.start(st); playEnd[lang] = st + buf.duration;
+  muteUntil = Math.max(muteUntil, performance.now() + (playEnd[lang] - actx.currentTime) * 1000 + 450);
+}
+
+/* ---------- Gemini Live 번역 세션 ---------- */
+function b64FromInt16(arr) {
+  const u8 = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+class Session {
+  constructor(target, handlers) { this.t = target; this.h = handlers; this.ws = null; this.state = 'closed'; this.pending = []; this.timer = 0; this.model = ''; }
+  get open() { return this.state === 'ready' || this.state === 'connecting'; }
+  connect() {
+    if (this.open || !S.key) return;
+    this.state = 'connecting'; this.model = activeModel; this.gotReady = false;
+    let ws;
+    try { ws = new WebSocket(S.endpoint + '?key=' + encodeURIComponent(S.key)); }
+    catch (e) { this.state = 'closed'; setErr(String(e)); return; }
+    this.ws = ws;
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ setup: { model: 'models/' + this.model, generationConfig: {
+        responseModalities: ['AUDIO'], inputAudioTranscription: {}, outputAudioTranscription: {},
+        translationConfig: { targetLanguageCode: this.t, echoTargetLanguage: false } } } }));
+      // setupComplete가 안 오더라도 연결이 살아 있으면 2.5초 뒤 전송 시작
+      this.timer = setTimeout(() => { if (this.ws === ws && ws.readyState === 1 && this.state === 'connecting') this.ready(); }, 2500);
+    };
+    ws.onmessage = ev => {
+      if (typeof ev.data === 'string') this.onMsg(ev.data);
+      else if (ev.data && ev.data.text) ev.data.text().then(t => this.onMsg(t));
+      else if (ev.data instanceof ArrayBuffer) this.onMsg(new TextDecoder().decode(ev.data));
+    };
+    ws.onerror = () => {};
+    ws.onclose = ev => {
+      clearTimeout(this.timer);
+      if (this.ws !== ws) return;
+      const wasReady = this.gotReady;
+      this.ws = null; this.state = 'closed'; this.pending = [];
+      if (ev.code !== 1000) {
+        const why = (ev.reason || '') + ' (code ' + ev.code + ')';
+        setErr(this.t + ': ' + why);
+        this.h.fail(this, why, wasReady);
+      }
+    };
+  }
+  onMsg(txt) {
+    let m; try { m = JSON.parse(txt); } catch (e) { return; }
+    if (m.setupComplete) this.ready();
+    if (m.goAway) this.closeSoon = true;
+    if (m.error) setErr(this.t + ': ' + JSON.stringify(m.error).slice(0, 300));
+    const sc = m.serverContent;
+    if (!sc) return;
+    if (sc.inputTranscription && sc.inputTranscription.text) this.h.input(sc.inputTranscription.text, sc.inputTranscription.languageCode);
+    if (sc.outputTranscription && sc.outputTranscription.text) this.h.output(sc.outputTranscription.text);
+    if (sc.modelTurn && sc.modelTurn.parts) for (const p of sc.modelTurn.parts) if (p.inlineData && p.inlineData.data) this.h.audio(p.inlineData.data);
+  }
+  ready() {
+    if (this.state !== 'connecting') return;
+    clearTimeout(this.timer);
+    this.state = 'ready'; this.gotReady = true;
+    if (this.model !== S.model) store.set('activeModel', this.model);
+    const q = this.pending; this.pending = [];
+    for (const b of q) this.send(b);
+    this.h.ok(this);
+  }
+  send(b64) {
+    if (this.state === 'ready' && this.ws && this.ws.readyState === 1) {
+      this.ws.send(JSON.stringify({ realtimeInput: { audio: { data: b64, mimeType: 'audio/pcm;rate=16000' } } }));
+      addUse(0.1);
+    } else if (this.state === 'connecting') {
+      this.pending.push(b64);
+      if (this.pending.length > 120) this.pending.shift();   // 최대 12초 보관
+    }
+  }
+  close() {
+    clearTimeout(this.timer);
+    const ws = this.ws; this.ws = null; this.state = 'closed'; this.pending = []; this.closeSoon = false;
+    if (ws) try { ws.close(1000, 'idle'); } catch (e) {}
+  }
+}
+
+let failCount = 0;
+const handlers = (lang) => ({
+  input: (t, lc) => { if (lang === 'en') routeOriginal(t, lc); },
+  output: t => lang === 'ko' ? caption(feedKO, 'tr', t) : caption(feedEN, 'tr', t),
+  audio: d => { if ((lang === 'en' && S.voiceEN) || (lang === 'ko' && S.voiceKO)) playPCM(d, lang); },
+  ok: () => { failCount = 0; banner(''); refreshStatus(); },
+  fail: (s, why, wasReady) => {
+    // 첫 모델이 연결 단계에서 거부되면 대체 모델로 전환
+    if (!wasReady && s.model === activeModel && activeModel !== S.fallback && S.fallback) {
+      activeModel = S.fallback; store.set('activeModel', activeModel);
+      setErr('모델 ' + s.model + ' 연결 실패 → ' + activeModel + ' 로 전환. ' + why);
+      for (const x of sessions) x.close();
+      if (speaking || Date.now() - lastSpeech < 3000) openAll();
+      return;
+    }
+    failCount++;
+    if (/key|API_KEY|permission|denied|billing|quota|PERMISSION/i.test(why)) banner('통역 연결 오류 — 아드님께 연락하세요', 'Translation is unavailable right now');
+    else if (failCount >= 3) banner('통역 서버에 연결이 안 됩니다', 'Translation is unavailable right now');
+    refreshStatus();
+  }
+});
+const sessions = [new Session('ko', handlers('ko')), new Session('en', handlers('en'))];
+function openAll() { if (!navigator.onLine) return; for (const s of sessions) s.connect(); }
+function closeAll() { for (const s of sessions) s.close(); }
+function sendAll(b64) { for (const s of sessions) s.send(b64); }
+
+/* ---------- 마이크 → 16kHz PCM, 음성 감지 ---------- */
+const FRAME = 320;                    // 20ms @16kHz
+const PREROLL = 75;                   // 1.5초 앞부분 보관
+const HANG = 60;                      // 말 끝난 뒤 1.2초까지 계속 전송
+let speaking = false, above = 0, below = 0, noise = 0.004, lastSpeech = 0;
+const ring = []; let chunk = [];
+const SENS = [0, 6, 4.5, 3.2, 2.5, 1.9];
+
+/* 배경 소음 추정: 최근 2초 중 가장 조용한 프레임. 말 사이사이 쉬는 틈이 있어서,
+   라디오·재봉틀처럼 계속 나는 소리는 '배경'으로 학습되고 사람 말만 기준을 넘는다. */
+const recent = new Float32Array(100); let ri = 0, frameNo = 0, contSpeech = 0;
+function onFrame(pcm, rms) {
+  if (!isOn) return;
+  const muted = performance.now() < muteUntil;
+  const r = muted ? 0 : rms;
+  if (!muted) { recent[ri] = rms; ri = (ri + 1) % recent.length; }
+  if (++frameNo % 10 === 0 && frameNo > recent.length) {
+    let mn = 1; for (let i = 0; i < recent.length; i++) if (recent[i] < mn) mn = recent[i];
+    noise = noise * 0.9 + Math.max(mn, 0.0005) * 0.1;
+  }
+  const thr = Math.max(noise * SENS[S.sens], 0.006);
+  if (!speaking) {
+    if (r > thr) { if (++above >= 3) startSpeech(); } else above = 0;
+  } else {
+    contSpeech++;
+    if (r > thr) below = 0; else if (++below >= HANG) endSpeech();
+    // 안전장치: 60초 넘게 끊김 없이 '말'로 판단되면 소음으로 보고 기준을 올린다
+    if (contSpeech > 3000) { noise = Math.max(noise, rms) * 1.5; endSpeech(); }
+  }
+  meter(rms, muted);
+  if (muted) { ring.length = 0; chunk = []; return; }
+  if (speaking) {
+    chunk.push(pcm);
+    if (chunk.length >= 5) flushChunk();
+  } else {
+    ring.push(pcm); if (ring.length > PREROLL) ring.shift();
+  }
+}
+function startSpeech() {
+  speaking = true; below = 0; above = 0; contSpeech = 0; lastSpeech = Date.now();
+  if (!S.key) { banner('API 키가 없습니다 — 아드님께 연락하세요', 'Translation is not set up'); return; }
+  openAll();
+  chunk = ring.splice(0);          // 앞부분 1.5초 포함
+  while (chunk.length >= 5) flushChunk();
+  refreshStatus();
+}
+function endSpeech() {
+  if (chunk.length) flushChunk(true);
+  speaking = false; below = 0; lastSpeech = Date.now();
+  refreshStatus();
+}
+function flushChunk(force) {
+  const take = force ? chunk.length : 5;
+  const parts = chunk.splice(0, take);
+  if (!parts.length) return;
+  const out = new Int16Array(parts.length * FRAME);
+  parts.forEach((p, i) => out.set(p, i * FRAME));
+  sendAll(b64FromInt16(out));
+}
+let meterTick = 0;
+function meter(rms, muted) {
+  if (++meterTick % 2) return;
+  const w = Math.min(100, Math.sqrt(rms) * 260);
+  const l = $('lvl'); l.style.width = (muted ? 0 : w) + '%'; l.classList.toggle('hot', speaking);
+}
+function refreshStatus() {
+  if (DEMO) return status('on', '데모 · Demo');
+  if (!isOn) return status('', '꺼짐 · Off');
+  if (!navigator.onLine) return status('err', '인터넷 끊김 · Offline');
+  if (!S.key && !DEMO) return status('err', '설정 필요 (API 키)');
+  const any = sessions.some(s => s.state === 'ready'), conn = sessions.some(s => s.state === 'connecting');
+  if (speaking) return status(conn && !any ? 'wait' : 'on', conn && !any ? '연결 중… · Connecting' : '듣는 중 · Listening');
+  status('ready', any ? '대기 · Ready' : '대기 · 말하면 시작합니다');
+}
+
+/* 오디오 워크렛: 마이크 샘플레이트 → 16kHz 평균 다운샘플, 20ms 프레임 + RMS */
+const WORKLET = `
+class Cap extends AudioWorkletProcessor{
+ constructor(){super();this.r=sampleRate/16000;this.p=0;this.a=0;this.n=0;this.b=new Int16Array(320);this.i=0;this.q=0;}
+ process(inp){const c=inp[0]&&inp[0][0];if(!c)return true;
+  for(let k=0;k<c.length;k++){this.a+=c[k];this.n++;this.p+=1;
+   if(this.p>=this.r){this.p-=this.r;let v=this.a/this.n;this.a=0;this.n=0;if(v>1)v=1;else if(v<-1)v=-1;
+    this.q+=v*v;this.b[this.i++]=v<0?v*32768:v*32767;
+    if(this.i===320){this.port.postMessage({pcm:this.b,rms:Math.sqrt(this.q/320)},[this.b.buffer]);this.b=new Int16Array(320);this.i=0;this.q=0;}}}
+  return true;}}
+registerProcessor('cap',Cap);`;
+
+let micStream = null, micNode = null;
+async function startAudio() {
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === 'suspended') await actx.resume();
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const src = actx.createMediaStreamSource(micStream);
+  if (actx.audioWorklet) {
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+    await actx.audioWorklet.addModule(url);
+    micNode = new AudioWorkletNode(actx, 'cap');
+    micNode.port.onmessage = e => onFrame(e.data.pcm, e.data.rms);
+    src.connect(micNode);
+    const sink = actx.createGain(); sink.gain.value = 0; micNode.connect(sink); sink.connect(actx.destination);
+  } else {
+    // 오래된 Safari용 대체 경로
+    const sp = actx.createScriptProcessor(4096, 1, 1), r = actx.sampleRate / 16000;
+    let p = 0, a = 0, n = 0, b = new Int16Array(FRAME), i = 0, q = 0;
+    sp.onaudioprocess = e => {
+      const c = e.inputBuffer.getChannelData(0);
+      for (let k = 0; k < c.length; k++) { a += c[k]; n++; p += 1;
+        if (p >= r) { p -= r; let v = a / n; a = 0; n = 0; v = Math.max(-1, Math.min(1, v)); q += v * v; b[i++] = v < 0 ? v * 32768 : v * 32767;
+          if (i === FRAME) { onFrame(b, Math.sqrt(q / FRAME)); b = new Int16Array(FRAME); i = 0; q = 0; } } }
+    };
+    src.connect(sp); const sink = actx.createGain(); sink.gain.value = 0; sp.connect(sink); sink.connect(actx.destination);
+    micNode = sp;
+  }
+}
+
+/* ---------- 화면 꺼짐 방지 ---------- */
+let wake = null;
+async function keepAwake() { try { if ('wakeLock' in navigator && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch (e) {} }
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  keepAwake();
+  // 화면이 꺼졌다 켜지면 iPad가 오디오를 멈추므로, 어머니가 다시 켜기만 누르시면 되게 한다
+  if (isOn && actx && actx.state !== 'running') setOn(false, 'resume');
+});
+
+/* ---------- 주기 작업: 연결 정리, 자막 비우기 ---------- */
+setInterval(() => {
+  const now = Date.now();
+  const anyOpen = sessions.some(s => s.open);
+  if (anyOpen && !speaking && (now - lastSpeech > S.idle * 1000 || sessions.some(s => s.closeSoon))) { closeAll(); refreshStatus(); }
+  if (S.clearAfter > 0 && !speaking && now - lastCaption > S.clearAfter * 1000 && now - lastSpeech > S.clearAfter * 1000) {
+    if ($('feedKO').classList.contains('has') || $('feedEN').classList.contains('has')) { feedKO.clear(); feedEN.clear(); }
+  }
+  if ($('setup').classList.contains('show')) $('useBox').innerHTML = useText();
+}, 1000);
+addEventListener('online', () => { banner(''); refreshStatus(); });
+addEventListener('offline', () => { closeAll(); banner('인터넷이 끊겼습니다', 'Internet connection lost — translation paused'); refreshStatus(); });
+
+/* ---------- 켜기 / 끄기 ----------
+   끄면: 마이크 입력을 멈추고(권한은 유지), 번역 연결을 닫는다 → 돈이 전혀 나가지 않는다. */
+let isOn = false, demoStarted = false;
+const OV_MSG = {
+  off:    ['통역 꺼짐', '누르면 손님 말을 듣고 한국어로 보여 드립니다.<br>끌 때는 화면 가운데 빨간 [끄기]를 누르세요.', false],
+  resume: ['통역이 멈췄습니다', '화면이 꺼졌다 켜져서 멈췄습니다.<br>[통역 켜기]를 다시 눌러 주세요.', true],
+  limit:  ['오늘 사용 한도에 도달했습니다', '오늘은 통역이 꺼집니다. 내일 다시 켜실 수 있습니다.<br>급하면 아드님께 연락하세요.', true],
+  nokey:  ['설정이 필요합니다', '아드님께 연락하세요. (API 키 없음)', true]
+};
+function showOverlay(kind) {
+  const [t, m, warn] = OV_MSG[kind] || OV_MSG.off;
+  $('ovTitle').textContent = t; $('ovTitle').classList.toggle('warn', !!warn);
+  $('startMsg').innerHTML = m;
+  $('startOv').classList.remove('hide');
+}
+function setOn(on, why) {
+  isOn = on;
+  if (micStream) micStream.getAudioTracks().forEach(t => { t.enabled = on; });
+  if (!on) {
+    if (speaking) { speaking = false; below = 0; }
+    chunk = []; ring.length = 0;
+    closeAll();
+    $('lvl').style.width = '0';
+    status('', '꺼짐 · Off');
+    showOverlay(why || 'off');
+  } else {
+    $('startOv').classList.add('hide');
+    keepAwake(); refreshStatus();
+  }
+}
+$('startBtn').addEventListener('click', async () => {
+  if (!DEMO && overDayLimit()) { showOverlay('limit'); return; }
+  $('startMsg').textContent = '마이크를 켜는 중…';
+  try {
+    if (DEMO) { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); if (!demoStarted) { demoStarted = true; runDemo(); } }
+    else if (!actx || !micStream) await startAudio();
+    else if (actx.state !== 'running') await actx.resume();
+    setOn(true);
+    if (!S.key && !DEMO) openSetup();
+  } catch (e) {
+    $('startMsg').textContent = '마이크를 켤 수 없습니다. 설정 → Safari → 마이크를 "허용"으로 바꿔 주세요. (' + (e && e.name || e) + ')';
+  }
+});
+$('offBtn').addEventListener('click', () => setOn(false, 'off'));
+
+/* ---------- 설정 화면 (톱니바퀴 길게 누르기) ---------- */
+let holdT = 0;
+const gear = $('gear');
+gear.addEventListener('pointerdown', () => { gear.classList.add('hold'); holdT = setTimeout(() => { gear.classList.remove('hold'); openSetup(); }, 1500); });
+['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => gear.addEventListener(ev, () => { gear.classList.remove('hold'); clearTimeout(holdT); }));
+gear.addEventListener('contextmenu', e => e.preventDefault());
+if (location.hash === '#setup') setTimeout(openSetup, 50);
+
+function openSetup() {
+  $('fKey').value = S.key; $('fLayout').value = S.layout; $('fFs').value = S.fs; $('fSens').value = S.sens;
+  $('fVoiceEN').checked = S.voiceEN; $('fVoiceKO').checked = S.voiceKO;
+  $('fModel').value = S.model; $('fFallback').value = S.fallback; $('fIdle').value = S.idle; $('fClear').value = S.clearAfter;
+  $('fPrice').value = S.price; $('fEnd').value = S.endpoint; $('fDay').value = S.dayLimit;
+  $('fFsV').textContent = '현재 ' + S.fs + 'px';
+  $('useBox').innerHTML = useText(); setErr(lastErr);
+  $('setup').classList.add('show');
+}
+$('fFs').addEventListener('input', e => { document.documentElement.style.setProperty('--fs', e.target.value + 'px'); $('fFsV').textContent = '현재 ' + e.target.value + 'px'; });
+$('fLayout').addEventListener('change', e => { $('stage').className = layoutFor(e.target.value); });
+$('bSave').addEventListener('click', () => {
+  const num = (id, d, lo, hi) => { const v = parseFloat($(id).value); return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
+  const oldModel = S.model, oldKey = S.key, oldEnd = S.endpoint;
+  Object.assign(S, {
+    key: $('fKey').value.trim(), layout: $('fLayout').value, fs: num('fFs', 44, 26, 84), sens: num('fSens', 3, 1, 5),
+    voiceEN: $('fVoiceEN').checked, voiceKO: $('fVoiceKO').checked,
+    model: $('fModel').value.trim() || DEF.model, fallback: $('fFallback').value.trim(),
+    idle: num('fIdle', 45, 10, 600), clearAfter: num('fClear', 120, 0, 3600), price: num('fPrice', 0.037, 0, 10),
+    endpoint: $('fEnd').value.trim() || DEF.endpoint, dayLimit: num('fDay', 4, 0, 1000)
+  });
+  store.set('cfg', S);
+  if (S.model !== oldModel) { activeModel = S.model; store.set('activeModel', ''); }
+  if (S.key !== oldKey || S.endpoint !== oldEnd || S.model !== oldModel) { closeAll(); failCount = 0; banner(''); }
+  applyLook(); refreshStatus();
+  $('setup').classList.remove('show');
+});
+$('bClose').addEventListener('click', () => { applyLook(); $('setup').classList.remove('show'); });
+$('bClear').addEventListener('click', () => { feedKO.clear(); feedEN.clear(); });
+$('bReset').addEventListener('click', () => { activeModel = S.model; store.set('activeModel', ''); closeAll(); failCount = 0; setErr(''); banner(''); $('useBox').innerHTML = useText(); });
+
+/* ---------- 데모 (#demo): 서버 없이 화면만 확인 ---------- */
+function runDemo() {
+  const script = [
+    ['en', 'own', 'Hi, I need these pants hemmed. About an inch shorter, please.'],
+    ['ko', 'tr', '안녕하세요, 이 바지 기장을 줄이고 싶어요. 1인치 정도 짧게 해 주세요.'],
+    ['ko', 'own', '네, 신어 보시고 핀으로 표시해 드릴게요.'],
+    ['en', 'tr', 'Sure, please try them on and I will mark them with pins.'],
+    ['en', 'own', 'When can I pick them up?'],
+    ['ko', 'tr', '언제 찾으러 오면 될까요?'],
+    ['ko', 'own', '목요일 오후 세 시 이후에 오세요.'],
+    ['en', 'tr', 'Please come after 3 p.m. on Thursday.']
+  ];
+  let i = 0;
+  status('on', '데모 · Demo');
+  const step = () => {
+    const [lang, kind, text] = script[i % script.length];
+    const f = lang === 'ko' ? feedKO : feedEN;
+    const words = text.split(/(?<=\s)/); let w = 0;
+    const tick = setInterval(() => { caption(f, kind, words[w++], kind === 'own' ? (lang === 'ko' ? '어머니 말씀' : 'You said') : ''); if (w >= words.length) { clearInterval(tick); i++; setTimeout(step, 900); } }, 140);
+  };
+  step();
+}
+refreshStatus();
+}
+</script>
+</body>
+</html>

@@ -187,6 +187,9 @@ const store = {
   set(k, v) { try { localStorage.setItem('sj_' + k, JSON.stringify(v)); } catch (e) {} }
 };
 const S = Object.assign({}, DEF, store.get('cfg', {}));
+// 앱 버전이 바뀌면 예전 버전이 잘못 바꿔 둔 '대체 모델' 기록을 지우고 기본 모델로 다시 시도
+const APP_VER = '2026-12-09';
+if (store.get('ver', '') !== APP_VER) { store.set('activeModel', ''); store.set('ver', APP_VER); }
 let activeModel = store.get('activeModel', '') || S.model;
 const DEMO = location.hash === '#demo';
 
@@ -316,9 +319,16 @@ class Session {
     catch (e) { this.state = 'closed'; setErr(String(e)); return; }
     this.ws = ws;
     ws.onopen = () => {
-      ws.send(JSON.stringify({ setup: { model: 'models/' + this.model, generationConfig: {
-        responseModalities: ['AUDIO'], inputAudioTranscription: {}, outputAudioTranscription: {},
-        translationConfig: { targetLanguageCode: this.t, echoTargetLanguage: false } } } }));
+      // 자막(전사) 설정은 setup 바로 아래, 번역 설정은 generationConfig 안 (Live API 규격)
+      ws.send(JSON.stringify({ setup: {
+        model: 'models/' + this.model,
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          translationConfig: { targetLanguageCode: this.t, echoTargetLanguage: false }
+        },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {}
+      } }));
       // setupComplete가 안 오더라도 연결이 살아 있으면 2.5초 뒤 전송 시작
       this.timer = setTimeout(() => { if (this.ws === ws && ws.readyState === 1 && this.state === 'connecting') this.ready(); }, 2500);
     };
@@ -383,8 +393,9 @@ const handlers = (lang) => ({
   audio: d => { if ((lang === 'en' && S.voiceEN) || (lang === 'ko' && S.voiceKO)) playPCM(d, lang); },
   ok: () => { failCount = 0; banner(''); refreshStatus(); },
   fail: (s, why, wasReady) => {
-    // 첫 모델이 연결 단계에서 거부되면 대체 모델로 전환
-    if (!wasReady && s.model === activeModel && activeModel !== S.fallback && S.fallback) {
+    // 모델 자체가 거부됐을 때만 대체 모델로 전환 (요청 형식 오류·키 오류로는 전환하지 않음)
+    const modelRejected = /model|not[ _]?found|NOT_FOUND|unsupported|not supported/i.test(why) && !/Invalid JSON|Unknown name|API key|API_KEY/i.test(why);
+    if (!wasReady && modelRejected && s.model === activeModel && activeModel !== S.fallback && S.fallback) {
       activeModel = S.fallback; store.set('activeModel', activeModel);
       setErr('모델 ' + s.model + ' 연결 실패 → ' + activeModel + ' 로 전환. ' + why);
       for (const x of sessions) x.close();
@@ -392,7 +403,7 @@ const handlers = (lang) => ({
       return;
     }
     failCount++;
-    if (/key|API_KEY|permission|denied|billing|quota|PERMISSION/i.test(why)) banner('통역 연결 오류 — 아드님께 연락하세요', 'Translation is unavailable right now');
+    if (/key|API_KEY|permission|denied|billing|quota|PERMISSION|Invalid JSON|Unknown name|credit|402/i.test(why)) banner('통역 연결 오류 — 아드님께 연락하세요', 'Translation is unavailable right now');
     else if (failCount >= 3) banner('통역 서버에 연결이 안 됩니다', 'Translation is unavailable right now');
     refreshStatus();
   }
